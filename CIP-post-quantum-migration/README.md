@@ -23,8 +23,8 @@ Every key-based signature that controls value or governance on Cardano today rel
 
 The algorithms must be named in a companion CIP and should be activated or retired by CIP-1694 governance. The procedure has two stages, each started by a governance action:
 
-1. At **PQ Readiness**, a hard fork makes quantum-resistant credentials, witnesses and addresses available to everyone, and lets DReps, Constitutional Committee members and stake pools move to credentials of any accepted algorithm. A DRep or pool that moves receives a new identifier, and the ledger moves its delegations to it. Using them is voluntary.
-2. At **PQ Enabled**, governance retires Ed25519 for governance roles by ordinary protocol-parameter updates, without a further hard fork. A DRep, pool or committee member that has not moved by then becomes inactive, its retired key can sign nothing, and every governance action still pending is removed and must be submitted again.
+1. At **PQ Readiness**, a hard fork makes quantum-resistant credentials, witnesses and addresses available to everyone, and lets DReps, Constitutional Committee members and stake pools move to credentials of any active algorithm. A DRep or pool that moves receives a new identifier, and the ledger moves its delegations to it. Using them is voluntary.
+2. At **PQ Enabled**, governance retires Ed25519 for governance roles by ordinary protocol-parameter updates, without a further hard fork. A DRep, pool or committee member that has not moved by then becomes inactive, its retired key can sign nothing, and every unratified governance action holding a current vote under the retired algorithm for that role is removed and must be submitted again.
 
 Migration of payment and stake credentials is voluntary under this CIP. Forced migration of payment and stake credentials, blocking legacy addresses from receiving funds, and the recovery of value left under legacy keys are the subject of a separate proposal, [Legacy Signature Retirement][CIP-PR-1347].
 
@@ -47,7 +47,7 @@ A holder who never migrates a payment key keeps full use of it under this CIP. W
 This CIP proposes the post-quantum credential work for governance, payments and staking, and refers to two companion CIPs for detail it does not repeat:
 
 - **[#1371][CIP-PR-1371], technical foundations.** It assesses candidate primitives, measures the effect of larger keys and signatures on transaction capacity, storage and block diffusion, and proposes migration paths for pool identities and operational certificates, KES, slot leader election, payment, stake and governance credentials, scripts, recovery and historical checkpoints. This CIP adopts its direction for governance credentials and its credential format, with the addition that addresses carry the scheme, and cites it for the technical detail throughout.
-- **[CIP-0175][CIP-0175], stake pool hot credentials.** By Ryan Wiley. A pool's cold credential authorizes a hot credential for governance votes by a ledger certificate. An open revision ([PR #1373][CIP-PR-1373]) lets the hot credential be of any accepted algorithm and adds rotation of the pool's cold credential. This CIP depends on it for SPO votes and pool cold credentials and defines no pool certificate of its own. The revision currently keeps the pool ID when the cold credential changes, and would need to follow the rule set here, under which the pool receives a new one.
+- **[CIP-0175][CIP-0175], stake pool hot credentials.** By Ryan Wiley. A pool's cold credential authorizes a hot credential for governance votes by a ledger certificate. An open revision ([PR #1373][CIP-PR-1373]) lets a hot credential be assigned under any active algorithm and adds rotation of the pool's cold credential. This CIP depends on it for SPO votes and pool cold credentials and defines no pool certificate of its own. The revision currently keeps the pool ID when the cold credential changes, and would need to follow the rule set here, under which the pool receives a new one.
 
 ### Prior work
 
@@ -126,7 +126,7 @@ The key words "must", "must not", "should", and "may" in this document are to be
 
 This CIP names no specific target algorithm. It does, however, define the interface that every target must fit, the rule that the ledger uses to accept a target, and the procedure for retiring one, role by role.
 
-**Identifiers.** Each signature algorithm the ledger can verify has a two-byte identifier. Ed25519 is assigned identifier 0 and Ed448 identifier 1. Identifiers for quantum-resistant algorithms are assigned by the algorithm CIP, which must define for each one its encoding, verification-key and signature sizes, verification procedure, and deterministic derivation from a wallet seed.
+**Identifiers.** Each signature algorithm the ledger can verify has a two-byte identifier. Ed25519 is assigned identifier 0 and Ed448 identifier 1. Identifiers for quantum-resistant algorithms are assigned by the algorithm CIP, which must define for each one its encoding, verification-key and signature sizes, verification procedure, and deterministic derivation from a wallet seed. Final numeric assignments must be coordinated with the shared algorithm registry (including merged CIP-0206).
 
 **Hybrids.** A hybrid that pairs a classical algorithm with a quantum-resistant one is a single algorithm with its own identifier, assigned by the algorithm CIP. Its verification key and signature are the encodings the algorithm CIP defines, and a hybrid signature is valid only if both components verify, so it stays secure while either component does. #1371 gives the construction.
 
@@ -134,26 +134,36 @@ This CIP names no specific target algorithm. It does, however, define the interf
 
 **Ed448.** The PQ Readiness hard fork also adds Ed448 ([RFC 8032][RFC-8032]) to the accepted-algorithm set, as a further option wherever a credential can be an Ed25519 key today. Its class is classical, because a quantum computer that breaks Ed25519 would break it too, and it does not count toward the two quantum-resistant algorithms the hard fork must implement. The following rules apply to it:
 
-- it is active for every role;
+- it is active for every role except `pool_cold` (which starts `retired` until the consensus layer accepts Ed448 cold keys);
 - a parameter update that retires Ed25519 for a role must also retire Ed448 for that role, so that no classical key can act in a role after Ed25519 is retired for it;
 - a pool must not move its cold key to Ed448 until the consensus layer accepts such keys, because block validation checks the signature on a pool's operational certificate with that key, and the block header fixes the sizes of both;
 - it does not extend to KES and VRF keys, which are left to the consensus-layer CIP.
 
 An Ed448 witness is carried in the same form as a PQ witness, and an Ed448 key hash in an address is tagged like a PQ key hash. The algorithm CIP must define how an Ed448 key is derived from a wallet seed, because the derivation Cardano wallets use today is specific to Ed25519. That derivation must include a hardened step, so that a recovery proof under the retirement CIP can exist for the key. Wallets should offer a quantum-resistant algorithm ahead of Ed448, because value moved to Ed448 has to be moved again.
 
-**Accepted-algorithm set.** A new protocol parameter, `acceptedAlgorithms`, maps each implemented algorithm identifier to a class and to a status for each role. The class is classical, quantum-resistant or hybrid. It is fixed by the hard fork that adds the algorithm and cannot change. The status is active, deprecated or retired. A witness under an algorithm whose status is active or deprecated for a role satisfies a requirement for that role. A witness under an algorithm whose status is retired for a role does not.
+**Accepted-algorithm set.** A new protocol parameter, `acceptedAlgorithms`, maps each implemented algorithm identifier to a class and to a status for each role. The class is classical, quantum-resistant or hybrid. It is fixed by the hard fork that adds the algorithm and cannot change. The ledger checks the status for the role being exercised.
 
-**Deprecated algorithms.** Deprecation stops new use of an algorithm in a governance role while existing use continues. While an algorithm is deprecated for a role:
+| Status | New use | Signature for existing use |
+|---|---|---|
+| 0 Active | Yes | Yes |
+| 1 Deprecated | No | Yes |
+| 2 Retired | No | No |
+
+Active and Deprecated algorithms are *accepted* for existing credentials. Retired algorithms cannot be used for new credentials or outputs, and ordinary signatures under them do not satisfy ledger requirements. An implemented algorithm may start `retired` for a role (for example, `pool_cold` before consensus supports it) and be activated later by governance. Retiring an algorithm does not dispose of its value; whether retired credentials remain frozen or can be recovered by a proof-based mechanism is left to the retirement CIP or a later proposal.
+
+**Deprecated algorithms.** For governance roles, the following rules distinguish new use from existing use while an algorithm is deprecated:
 
 - a DRep must not register with a key of that algorithm;
-- a DRep or pool must not migrate to a key of that algorithm, and a committee member must not authorize a hot key of that algorithm;
+- a DRep or pool must not migrate to a key of that algorithm, a committee member must not authorize a hot key of that algorithm, and a pool must not assign a hot key of that algorithm;
 - a new committee cold credential of that algorithm must not be proposed (see Committee credential identifiers);
 - a new pool must not register with a cold key of that algorithm;
 - credentials already in use keep working, and may move to a key of an active algorithm.
 
-Ed25519 should not be deprecated for the pool cold role until the consensus-layer changes allow a new pool to produce blocks with a quantum-resistant cold key, because no new pool could start before then. The rule does not reach algorithms checked inside a script. For the payment and stake roles, deprecation has no effect on ledger rules under this CIP.
+Ed25519 should not be deprecated for the pool cold role until the consensus-layer changes allow a new pool to produce blocks with a quantum-resistant cold key, because no new pool could start before then. The rule does not reach algorithms checked inside a script.
 
-**Changing a status.** A status is changed by a protocol-parameter-update governance action. `acceptedAlgorithms` belongs to the security group, so SPOs vote on changes to it. Under this CIP, the status of Ed25519 may be changed for the DRep, Constitutional Committee cold, Constitutional Committee hot, pool cold and pool hot roles. Its status for the payment and stake roles stays active, and only the retirement CIP may change it. The same limits apply to the status of Ed448. The status of any other algorithm may be changed for any role, so that a quantum-resistant algorithm found to be weak can be retired once a hard fork has added its replacement. Adding an algorithm the ledger does not yet implement requires a hard fork, because the ledger must contain the verification code. A parameter update must not leave a role with no active algorithm.
+For payment and stake, new use covers new outputs (including change and collateral returns); each key-hash part of an address is checked for its own role. Extending deprecation to bare stake-registration certificates requires the ledger to know the stake key's algorithm at registration (an open implementation detail). For Ed25519 and Ed448, the retirement CIP specifies when these restrictions take effect.
+
+**Changing a status.** A status is changed by a protocol-parameter-update governance action. `acceptedAlgorithms` belongs to the security group, so SPOs vote on changes to it. Under this CIP, the status of Ed25519 and Ed448 may be changed for the DRep, Constitutional Committee cold, Constitutional Committee hot, pool cold and pool hot roles; their status for the payment and stake roles stays active, and only the retirement CIP may change it. Any other implemented algorithm may be activated or deprecated for any role, and retired for governance roles; retiring a payment or stake algorithm that is already active or deprecated is reserved for the retirement CIP (or a hard fork), so funds cannot be locked without notice or a recovery policy. Adding an algorithm the ledger does not yet implement requires a hard fork, because the ledger must contain the verification code. A parameter update must not leave a role with no active algorithm. Once the retirement CIP applies, its notice and recovery rules govern payment and stake retirement.
 
 **Requirements for a target.** The PQ Readiness hard fork must implement at least two quantum-resistant algorithms that rest on different hardness assumptions, so that a break in one family does not leave the chain without a target. Governance should mark an algorithm active only if: it is published as a standard or has received equivalent public review; its verification-key and signature sizes fall within the design envelope below; and it has a deterministic derivation from a wallet seed.
 
@@ -170,6 +180,9 @@ credential = [0, addr_keyhash]   ; Ed25519, Ed448 or PQ key hash
            / [1, script_hash]
 
 ; New protocol parameter: accepted-algorithm set
+; alg_class is immutable metadata fixed by the hard fork.
+; Any implemented algorithm or role omitted from the map defaults to 2 (retired);
+; the limits under Changing a status apply to the resulting status after defaults.
 alg_class  = 0 / 1 / 2          ; classical / quantum-resistant / hybrid
 alg_status = 0 / 1 / 2          ; active / deprecated / retired
 alg_role   = 0 / 1 / 2 / 3 / 4 / 5 / 6
@@ -183,14 +196,14 @@ The procedure has two stages. Each is started by a governance action, and every 
 
 | Stage | Begins when | Ledger behavior |
 |---|---|---|
-| 1. PQ Readiness | The PQ Readiness hard fork activates (the accepted-algorithm set, PQ witnesses and tagged addresses, credential migration for DReps and pools, committee credential identifiers, at least two active quantum-resistant algorithms). | PQ and hybrid credentials accepted everywhere, alongside legacy ones. Ed25519 and Ed448 active for every role. DReps, committee members and pools may move to credentials of any accepted algorithm. |
-| 2. PQ Enabled | A parameter update retires Ed25519, and Ed448 with it, for one or more governance roles. | Witnesses under Ed25519 and Ed448 no longer satisfy requirements for those roles. DReps, pools and committee members that have not moved become inactive. Pending governance actions are removed. |
+| 1. PQ Readiness | The PQ Readiness hard fork activates (the accepted-algorithm set, PQ witnesses and tagged addresses, credential migration for DReps and pools, committee credential identifiers, at least two quantum-resistant algorithms active for every role except `pool_cold`). | PQ, hybrid and Ed448 credentials active everywhere except `pool_cold` (which starts `retired` until consensus supports them). Ed25519 active for every role. DReps, committee members and pools may move to credentials of any active algorithm. |
+| 2. PQ Enabled | A parameter update retires Ed25519, and Ed448 with it, for one or more governance roles. | Witnesses under Ed25519 and Ed448 no longer satisfy requirements for those roles. DReps, pools and committee members that have not moved become inactive. Unratified governance actions holding a current vote under the retired algorithm for those roles are removed. |
 
-PQ Enabled can be reached for all governance roles in one parameter update or role by role, and quickly or never. Which roles to retire together is left to governance. The committee can move with a few certificates or one governance action, while DReps and pools are likely to take longer. Each retirement removes every pending governance action, which is a reason to retire several roles together. This CIP sets no minimum notice period. The readiness evidence governance should look at before retiring a role is described under PQ Enabled.
+PQ Enabled can be reached for all governance roles in one parameter update or role by role, and quickly or never. Which roles to retire together is left to governance. The committee can move with a few certificates or one governance action, while DReps and pools are likely to take longer. Each retirement removes unratified governance actions holding a current vote under the retired algorithm for that role, which is a reason to retire several roles together. This CIP sets no minimum notice period. The readiness evidence governance should look at before retiring a role is described under PQ Enabled.
 
 **After PQ Enabled.** This CIP has no further stage. Legacy payment keys can spend, and legacy stake keys can delegate and withdraw, for as long as Ed25519 and Ed448 are not retired for those roles. The retirement CIP specifies what follows.
 
-**Bootstrap.** The PQ Readiness hard fork is authorized under classical credentials, because no other credentials exist before it. A parameter update that retires Ed25519 for a role is ratified under the credentials active when it is voted on, so governance should move its own members to accepted keys and retire Ed25519 for governance roles while classical signatures are still believed secure.
+**Bootstrap.** The PQ Readiness hard fork is authorized under classical credentials, because no other credentials exist before it. A parameter update that retires Ed25519 for a role is ratified under the credentials active when it is voted on, so governance should move its own members to active keys and retire Ed25519 for governance roles while classical signatures are still believed secure.
 
 **Block production.** The stages do not depend on the consensus-layer changes described under Scope, except for the pool cold role. A pool cold key signs pool certificates, which follow this procedure, and operational certificates, which are governed by the consensus-layer CIP (#1371). A pool uses one key for both, so it can move that key only once the consensus layer accepts the new algorithm.
 
@@ -198,13 +211,13 @@ PQ Enabled can be reached for all governance roles in one parameter update or ro
 
 The PQ Readiness hard fork must introduce the following. It introduces PQ payment and stake credentials at the same time, as described in the next section.
 
-**Credential migration.** A DRep or pool may replace the credential it is registered under with a key of any algorithm accepted for the role. A DRep may also move to a script; a pool's cold credential must be a key, because operational certificates need one. The certificate names the new credential and is witnessed by both the current credential and the new one, so the holder of each consents and the new one is shown to be usable. The DRep ID or pool ID is derived from the new credential, so it changes.
+**Credential migration.** A DRep or pool may replace its registered credential with a key whose algorithm is active for the role, subject to the limits below. A DRep may also move to a script; a pool's cold credential must be a key, because operational certificates need one. The certificate names the new credential and is witnessed by both the current credential and the new one, so the holder of each consents and the new one is shown to be usable. The ledger records the verified algorithm identifier of each DRep and pool key credential from the witness of its registration or migration (existing pre-fork DReps and pools are recorded as Ed25519 at the hard fork). The DRep ID or pool ID is derived from the new credential, so it changes.
 
 **Timing.** A migration takes effect at the end of the epoch after the one in which its certificate is accepted. A certificate accepted in epoch `n` is included in the snapshot the ledger takes at the start of epoch `n + 1` and processes during that epoch, and the change takes effect at the boundary that begins epoch `n + 2`. The certificate does not name an epoch. This gives at least one full epoch, about five days, of notice. Until then the old credential and identifier stay in use, and the pending migration is public ledger state. Wallets and explorers should show it, so that delegators who do not trust the change can move first.
 
 **Changing a pending migration.** A DRep or pool has at most one pending migration. Until it takes effect, a certificate witnessed by the current credential may withdraw it, and a new migration certificate, witnessed by the current credential and the new one it names, may replace it. The timing of a replacement is counted from its own certificate.
 
-**When a migration takes effect.** At the boundary that begins epoch `n + 2`, the ledger:
+**When a migration takes effect.** At the boundary that begins epoch `n + 2` (evaluated under the algorithm statuses taking effect at that boundary), if the new credential is a key whose algorithm is no longer active for the role, the pending migration is dropped and the registration remains unchanged (script destinations are unaffected). Otherwise, the ledger:
 
 - replaces the old identifier with the new one in every delegation that points to it;
 - carries the registration, its deposit, its metadata and, for a pool, its hot credential over to the new identifier;
@@ -217,7 +230,7 @@ The ledger links the old identifier to the new one only while the migration is p
 
 **Reuse of an old identifier.** Once a migration has taken effect, the holder of the old key can register the old identifier again as a new DRep or pool, as with a retired pool today. It has none of the earlier delegations. This ends when the algorithm of the old key is deprecated or retired for the role, because the registration is then invalid. The ledger keeps no list of identifiers that have migrated, because the list would be permanent and could grow without limit.
 
-**No return to a classical key.** A credential that is quantum-resistant or hybrid must not be replaced by a key of a classical algorithm. Within that limit a holder may move from one accepted algorithm to another.
+**No return to a classical key.** A credential that is quantum-resistant or hybrid must not be replaced by a key of a classical algorithm. Within that limit a holder may move from an accepted algorithm to an active algorithm.
 
 **Limits of the rule against returning to a classical key.** The rule covers keys only. A script credential shows the ledger a script hash and not the algorithms the script checks, so the ledger cannot stop a holder from moving from a quantum-resistant key to a script that accepts Ed25519 signatures. Anyone relying on a script credential must read the script to know whether it is quantum-resistant. The rule also does not reach pool credentials through this CIP alone, because CIP-0175 defines their certificates. It applies to pools only if CIP-0175 adopts the same rule.
 
@@ -253,7 +266,7 @@ label       = text .size (0..64)
 
 The ledger must reject an action or certificate that names a key whose stated algorithm is not active for the role. The stated type is a claim when it is submitted, and the ledger enforces it on use: a witness counts only if both its algorithm and its key hash match the identifier. A nominee who states the wrong algorithm therefore holds a seat they cannot use. The identifier does not show which algorithms a script checks, so a nominee with a script credential should publish the script for voters to review. At the hard fork, existing key-hash entries are recorded as Ed25519.
 
-**SPO governance voting credentials.** SPO governance votes move from the pool's cold key to a hot credential. [CIP-0175][CIP-0175] defines the mechanism: a certificate signed by the pool's cold credential authorizes a hot credential for the pool in ledger state, and an SPO vote states whether it is cast under the cold credential or under that hot credential. This CIP depends on CIP-0175 and adds one requirement: a hot credential may be a key or script of any algorithm accepted for the pool hot role.
+**SPO governance voting credentials.** SPO governance votes move from the pool's cold key to a hot credential. [CIP-0175][CIP-0175] defines the mechanism: a certificate signed by the pool's cold credential authorizes a hot credential for the pool in ledger state, and an SPO vote states whether it is cast under the cold credential or under that hot credential. For a key credential, assignment requires an active algorithm for the pool hot role. An existing assignment may still vote while that algorithm is deprecated. Script credentials follow CIP-0175.
 
 **SPO cold credentials.** The revision of CIP-0175 in [PR #1373][CIP-PR-1373] specifies the certificates by which a pool replaces its cold credential. Under this CIP the replacement is a credential migration: the pool ID changes to the hash of the new cold credential, and delegations follow it. Block production identifies a pool by the cold key in its operational certificate, so a pool that migrated to a quantum-resistant cold key before the consensus layer accepts one could not produce blocks. A pool should therefore migrate its cold credential only once the consensus-layer CIP allows it (#1371). Until then it can protect its votes with a hot credential, although its classical cold key can still authorize a different one.
 
@@ -267,14 +280,14 @@ PQ payment and stake credentials become available at the PQ Readiness hard fork,
 
 **Addresses.** The PQ Readiness hard fork adds tagged addresses, following CIP-0019. A tagged address has the same parts as the CIP-0019 address it extends, under a new header type, and each key-hash part is preceded by its two-byte algorithm identifier. Script-hash parts carry no tag. The header value and byte layout must be agreed with the CIP-0019 maintainers. This draft proposes a single new header type followed by a tagged encoding of each part, so that the number of header values does not grow with the number of credential combinations. The key hashes themselves are unchanged in size and form, so the credential a tagged address contains is the same credential used in certificates, native scripts and required signers.
 
-The examples below show what each part of a tagged address contains. `0x0001` and `0x0002` stand for two quantum-resistant algorithms. The identifiers are placeholders, and the header and the encoding of each part are not shown because they are not yet agreed.
+The examples below show what each part of a tagged address contains. `0x0100` and `0x0101` stand for two quantum-resistant algorithms. The identifiers are placeholders, and the header and the encoding of each part are not shown because they are not yet agreed.
 
 | Address | Payment part | Stake part |
 |---|---|---|
-| Payment and stake keys under the same algorithm | `0x0001`, 28-byte payment key hash | `0x0001`, 28-byte stake key hash |
-| Payment and stake keys under different algorithms | `0x0001`, 28-byte payment key hash | `0x0002`, 28-byte stake key hash |
-| Script payment part with a PQ stake key | 28-byte script hash, no tag | `0x0001`, 28-byte stake key hash |
-| Payment key only, no stake part | `0x0001`, 28-byte payment key hash | None |
+| Payment and stake keys under the same algorithm | `0x0100`, 28-byte payment key hash | `0x0100`, 28-byte stake key hash |
+| Payment and stake keys under different algorithms | `0x0100`, 28-byte payment key hash | `0x0101`, 28-byte stake key hash |
+| Script payment part with a PQ stake key | 28-byte script hash, no tag | `0x0100`, 28-byte stake key hash |
+| Payment key only, no stake part | `0x0100`, 28-byte payment key hash | None |
 
 **Spending under tagged and legacy addresses.** A key-hash part of a tagged address is satisfied only by a witness whose algorithm equals the part's tag and whose key hash matches. A key-hash part of a legacy address is satisfied only by an Ed25519 witness. A tag that does not match the key therefore makes the output unspendable, which harms only whoever created it, and the ledger and anyone reading the chain can rely on tags to tell which scheme protects each output.
 
@@ -294,7 +307,7 @@ transaction_witness_set = {
 
 **Key derivation.** Wallets must derive PQ keys deterministically from the wallet seed under a new purpose value in the CIP-1852 hierarchy, with algorithm-specific derivation defined by the algorithm CIP.
 
-**Collateral.** Outputs at tagged addresses whose payment part is a PQ key hash must be accepted as both collateral inputs and collateral return addresses.
+**Collateral.** Outputs at tagged addresses whose payment part is an active PQ key hash must be accepted as collateral inputs, and as collateral return addresses when every key-hash part of the return address is active for its role. Existing outputs under a deprecated algorithm remain valid as collateral inputs.
 
 **Fees.** Witness bytes count toward transaction size and fees in the usual way. Any change to `maxTxSize`, `maxBlockBodySize` or `maxBlockHeaderSize` follows from benchmarks under the design envelope.
 
@@ -302,13 +315,13 @@ transaction_witness_set = {
 
 ### PQ Enabled
 
-PQ Enabled is reached for a governance role when a parameter update sets the status of Ed25519, and of Ed448, to retired for that role. It is ratified like any other security-group parameter update. From the epoch in which it is enacted, the following rules apply to that role.
+PQ Enabled describes a governance role once both Ed25519 and Ed448 are retired for it. The following rules apply whenever an algorithm is retired for a governance role, from the epoch in which the security-group parameter update is enacted.
 
-**Witnesses.** A witness under Ed25519 or Ed448 no longer satisfies a requirement for the role. A vote, certificate or proposal that needs such a witness is invalid. A retired key cannot authorize a credential migration either.
+**Witnesses.** A signature under the retired algorithm no longer satisfies a requirement for the role. A vote, certificate or proposal that needs such a witness is invalid. A retired key cannot authorize a credential migration either.
 
-**Inactive registrations.** Every registration under a credential whose algorithm is retired for its role becomes inactive, unless a migration to an accepted credential was accepted before the retirement took effect. A migration still pending at that point takes effect on schedule. An inactive DRep or pool returns by registering again under an accepted credential, and its delegators must delegate to the new identifier. The retirement CIP adds a second route, in which an owner who holds the wallet seed proves it. If governance finds that a retirement was a mistake, it can set the status of the algorithm back to active or deprecated, and registrations under it work again.
+**Inactive registrations.** Every registration under a credential whose algorithm is retired for its role becomes inactive, unless a migration to an active key or script credential was accepted before the retirement took effect. A migration still pending at that point takes effect on schedule under the rules in When a migration takes effect. An inactive DRep or pool returns by registering again under an active credential, and its delegators must delegate to the new identifier. The retirement CIP adds a second route, in which an owner who holds the wallet seed proves it. If governance finds that a retirement was a mistake, it can set the status of the algorithm back to active or deprecated, and registrations under it work again.
 
-**Pending governance actions.** When a retirement takes effect, the ledger removes every governance action that has not been enacted, together with the votes cast on it, and returns its deposit as if it had expired. Anyone who still wants the action must submit it again, and it is then decided only under accepted algorithms.
+**Pending governance actions.** When retirement takes effect for a governance role, the ledger removes every unratified governance action holding a current (recorded) vote under the retired algorithm for that role at that boundary (evaluated before any same-boundary pending migrations drop old-identifier votes, together with its descendants as on expiry), and returns its deposit as if it had expired. Already-ratified actions awaiting enactment are unaffected. Anyone who still wants a removed action must submit it again, and it is then decided only under accepted algorithms.
 
 **DReps.** An inactive DRep is treated as inactive under the CIP-1694 rules. The stake delegated to it is left out of the DRep voting stake, which has the same effect as an abstention on every governance action.
 
@@ -324,13 +337,13 @@ PQ Enabled is reached for a governance role when a parameter update sets the sta
 
 | Parameter | Type | Initial value | Changeable by |
 |---|---|---|---|
-| `acceptedAlgorithms` | map | Ed25519 and Ed448 active for every role, plus the algorithms of the algorithm CIP, active for every role | Security-group parameter update (statuses, within the limits under Changing a status); hard fork (new algorithms) |
+| `acceptedAlgorithms` | map | Ed25519 active for every role; Ed448 and the algorithms of the algorithm CIP active for all roles except `pool_cold` (which starts retired until consensus supports them) | Security-group parameter update (statuses, within the limits under Changing a status); hard fork (new algorithms) |
 
 `maxTxSize`, `maxBlockBodySize` and `maxBlockHeaderSize` are existing parameters, to be revised from benchmarks. The block-production scheme parameter is specified by the consensus-layer CIP.
 
 ### Versioning
 
-Changes to `acceptedAlgorithms` within its limits are made by CIP-1694 parameter-update actions and do not require a new CIP. Adding an algorithm requires a companion CIP and a hard fork but no change to this CIP. Any change to the stages, the credential migration rule, the rules under PQ Enabled or the roles whose Ed25519 or Ed448 status this CIP lets governance change requires a CIP that supersedes this one. The retirement CIP may change the Ed25519 and Ed448 status for the payment and stake roles without superseding this one.
+Changes to `acceptedAlgorithms` within its limits are made by CIP-1694 parameter-update actions and do not require a new CIP. Adding an algorithm requires a companion CIP and a hard fork but no change to this CIP. Any change to the stages, the credential migration rule, the rules under PQ Enabled or the roles whose Ed25519 or Ed448 status this CIP lets governance change requires a CIP that supersedes this one. The retirement CIP may govern payment and stake status transitions without superseding this one.
 
 ## Rationale: How does this CIP achieve its goals?
 
@@ -364,7 +377,7 @@ Deprecation lets governance stop the number of legacy credentials from growing b
 
 Unmigrated DReps are treated as inactive and unmigrated pools are left out of the tally, so that absent stake does not act as a vote against every later action. They cannot return with the retired key. Once an algorithm is retired the ledger has no reason to trust its signatures, and a rule that still accepted one for a last migration would let whoever forged the key first take the registration and its delegations.
 
-Pending actions are removed for the same reason. Votes already cast on them were signed under an algorithm that governance has just found unfit for voting, and the stake behind those votes may change at the same moment. Submitting an action again costs its proposer time, and gives every action a vote in which all signatures are trusted.
+Unratified actions holding a current vote under the retired algorithm for that role are removed (with their descendants) for the same reason. Votes already cast on them were signed under an algorithm that governance has just found unfit for voting, and the stake behind those votes may change at the same moment. Limiting removal to unratified actions with affected current votes avoids disrupting already-ratified or unrelated unvoted actions (though an adversary holding a retiring key can still trigger removal of a specific unratified action by voting on it). Submitting a removed action again costs its proposer time, and gives every action a vote in which all signatures are trusted.
 
 The SPO voting credential follows the cold/hot split already used by the Constitutional Committee and uses the hot credential certificate of CIP-0175. This CIP does not define a pool certificate of its own, and it does not tie the vote to the Calidus key of CIP-0151. CIP-0175 already specifies the certificate as ledger state, with rules for overwriting and invalidating votes, and it explains why a key registered in metadata cannot authorize a ledger vote. It lets SPO votes be signed with quantum-resistant keys without waiting for consensus-layer work.
 
@@ -408,7 +421,7 @@ This CIP takes from both. The credential stays a 28-byte key hash, so nothing th
 
 ### Why hybrids are accepted
 
-A hybrid credential is a valid migration target. It lets cautious holders and institutions move without relying on a single new algorithm, and it stays secure while either of its components is. Giving each hybrid its own identifier keeps the ledger rules uniform: a hybrid is accepted, deprecated or retired like any other algorithm, and its verification is a single function in the cryptographic library. A hybrid is retired only if its quantum-resistant component is broken. Hybrids cost two signatures in every witness, so holders who want smaller witnesses can move to a quantum-resistant algorithm alone.
+A hybrid credential is a valid migration target while active for the role. It lets cautious holders and institutions move without relying on a single new algorithm, and it stays secure while either of its components is. Giving each hybrid its own identifier keeps the ledger rules uniform: a hybrid follows the same status rules as any other algorithm, and its verification is a single function in the cryptographic library. A hybrid is retired only if its quantum-resistant component is broken. Hybrids cost two signatures in every witness, so holders who want smaller witnesses can move to a quantum-resistant algorithm alone.
 
 ### Why Ed448 is accepted
 
@@ -449,7 +462,7 @@ Whether governance needs stricter protection than this is posed in the Open Ques
 
 ### Backward compatibility
 
-PQ Readiness is additive. Existing credentials, addresses, witnesses, and certificates remain valid, and existing tooling continues to work for legacy credentials. Tagged addresses are a new address type that wallets, exchanges and explorers must learn to parse before their users can receive at them. A credential migration changes the identifier of a DRep or pool, so tools that store DRep IDs and pool IDs must follow the change. Registrations that name the old identifier, such as those under CIP-0088 and CIP-0151, must be made again. The ledger identifies committee credentials in a new form, which governance tools must learn to read. Deprecating Ed25519 for a governance role prevents new registrations under it and leaves existing credentials working. A retirement under PQ Enabled changes the meaning of governance witnesses for the role retired, which makes DReps, pools and committee members that have not moved inactive, and removes every pending governance action. No stage of this CIP prevents a legacy key from spending, withdrawing or delegating.
+PQ Readiness is additive. Existing credentials, addresses, witnesses, and certificates remain valid, and existing tooling continues to work for legacy credentials. Tagged addresses are a new address type that wallets, exchanges and explorers must learn to parse before their users can receive at them. A credential migration changes the identifier of a DRep or pool, so tools that store DRep IDs and pool IDs must follow the change. Registrations that name the old identifier, such as those under CIP-0088 and CIP-0151, must be made again. The ledger identifies committee credentials in a new form, which governance tools must learn to read. Deprecating Ed25519 for a governance role prevents new registrations under it and leaves existing credentials working. A retirement under PQ Enabled changes the meaning of governance witnesses for the role retired, which makes DReps, pools and committee members that have not moved inactive, and removes every unratified governance action holding a current vote under the retired algorithm for that role (with its descendants). No stage of this CIP prevents a legacy key from spending, withdrawing or delegating.
 
 ### Open Questions
 
@@ -459,11 +472,11 @@ The Specification states one choice on each point, so that reviewers have a comp
 
 1. **Identifier after a migration.** Should a DRep or pool receive a new identifier when its credential changes? This draft says yes, so that every identifier matches a credential in use and delegators can see the change ([Dean, 2026][dean-rotation]). The alternative keeps the original identifier and records the current credential in ledger state. Delegations and outside references would then stay as they are, at the cost of a permanent map and an identifier derived from a key that no longer signs. The open revision of CIP-0175 ([PR #1373][CIP-PR-1373]) takes that approach for pools, and the two CIPs need to agree.
 2. **Effect of retirement on late participants.** Should a retired key be able to do anything at all? This draft says no: a DRep or pool that did not move in time is inactive, and must register again or recover by proof under the retirement CIP. The alternative pauses it and lets the retired key authorize one last move, perhaps until a deadline. That is easier on an owner who is late, and on everyone if an algorithm is retired by mistake, but it also lets a forger make that move.
-3. **Pending actions and earlier votes.** What should happen to governance actions still open when an algorithm is retired? This draft removes them, and they must be submitted again. Two alternatives keep the actions open: votes cast under the retired algorithm stop counting and must be cast again, or all earlier votes keep counting. Removal is the simplest rule and leaves no vote in doubt, but it also discards actions that have nothing to do with the retirement.
+3. **Pending actions and earlier votes.** What should happen to governance actions still open when an algorithm is retired? This draft removes unratified actions holding a current vote under the retired algorithm for that role (with their descendants), and they must be submitted again. Two alternatives keep the actions open: votes cast under the retired algorithm stop counting and must be cast again, or all earlier votes keep counting. Removal is the simplest rule and leaves no vote in doubt, without discarding already-ratified or unrelated unvoted actions.
 4. **Inactive stake and thresholds.** How should inactive participants count toward thresholds, so that excluding their stake does not concentrate authority among those who moved (#1371)? This draft leaves their stake out.
 5. **Readiness before retirement.** Which level of adoption should be shown before a role is retired? This draft uses the threshold at which the role approves a hard fork, which is 0.60 for DReps under the parameters of epoch 674. The alternative is the highest threshold that applies to the role, which is 0.75 for DReps. A higher level leaves fewer participants behind, and lets a smaller group delay a retirement. Should the Constitution's guardrails require the chosen level, or should it remain guidance?
-6. **Returning to a classical key.** Should a DRep or pool be able to move from a quantum-resistant or hybrid key back to a classical one while the classical algorithm is still accepted? This draft does not allow it. The alternative leaves the choice to the holder and relies on retirement to end the use of classical keys, as the open revision of CIP-0175 does for pools. That would give a way back if a new algorithm proved weak before another was available.
-7. **Deprecation.** Should deprecating an algorithm stop new governance use of it, as this draft proposes, or only signal that retirement is expected?
+6. **Returning to a classical key.** Should a DRep or pool be able to move from a quantum-resistant or hybrid key back to a classical one while the classical algorithm is still active? This draft does not allow it. The alternative leaves the choice to the holder and relies on retirement to end the use of classical keys, as the open revision of CIP-0175 does for pools. That would give a way back if a new algorithm proved weak before another was available.
+7. **Deprecation.** Should deprecating an algorithm stop new use of it, as this draft proposes, or only signal that retirement is expected?
 8. **Committee credential identifiers.** This draft has each committee credential state its type, and the ledger enforces the statement when the credential is used. Is that enough, or should a nominee prove the algorithm before being seated? The proof could be the verification key, included in the action, or a signature from each nominee on chain before ratification. Either gives voters more certainty, and makes an Update Committee action larger or slower. Is the optional label useful, given that the ledger does not check it?
 9. **Stake keys.** Should a stake key be able to move to a new credential in place, as a DRep or pool can? This draft has the holder move funds to a new address and register a new stake credential, for the reasons given under [Why payment and stake keys need no authorization](#why-payment-and-stake-keys-need-no-authorization).
 10. **Ed448.** Should Ed448 be retired together with Ed25519, as this draft proposes, or be able to outlast it? Outlasting it would help if an attack breaks Ed25519 but not Ed448, and would leave a key that is vulnerable to a quantum computer in use after a role has reached PQ Enabled.
@@ -482,7 +495,7 @@ The Specification states one choice on each point, so that reviewers have a comp
 ### Acceptance Criteria
 
 - [ ] The algorithm CIP, specifying at least two quantum-resistant algorithms from different hardness families, is merged with status Proposed.
-- [ ] CIP-0175 allows a hot credential of any accepted algorithm and replacement of a pool's cold credential by migration to a new pool ID, and is implemented in or before the PQ Readiness hard fork.
+- [ ] CIP-0175 allows a hot credential of any active algorithm (with existing deprecated assignments remaining valid) and replacement of a pool's cold credential by migration to a new pool ID, and is implemented in or before the PQ Readiness hard fork.
 - [ ] The PQ Readiness hard fork is ratified and enacted on mainnet.
 
 This CIP will become Active when the PQ Readiness hard fork is enacted on mainnet. PQ Enabled is a governance decision under the parameter this CIP defines, and may never be needed. Wallet and exchange support for PQ credentials is not a precondition: the hard fork needs their support for the new era, and PQ features can follow it.
@@ -499,7 +512,7 @@ This proposal requires one hard fork, the PQ Readiness hard fork, which carries 
 - [ ] Coordinate with Intersect committees on governance-credential tooling and readiness reporting before any retirement.
 - [ ] Coordinate with the authors of CPS-0027 and of any Plutus builtin CIP, so that ledger witnesses and Plutus builtins share one implementation and one identifier registry.
 - [ ] Enlist wallet vendors for key derivation, tagged addresses, migration tooling, and hybrid support.
-- [ ] Run a public campaign with wallet vendors, exchanges, stake pool operators, Intersect and community groups, so that every DRep, pool operator and committee member moves to an accepted key before governance retires Ed25519 for their role, and every holder knows how to protect their value voluntarily.
+- [ ] Run a public campaign with wallet vendors, exchanges, stake pool operators, Intersect and community groups, so that every DRep, pool operator and committee member moves to an active key before governance retires Ed25519 for their role, and every holder knows how to protect their value voluntarily.
 - [ ] Coordinate off-chain release signing for node software, so that releases are not distributed under classical-only signatures.
 
 ## References
