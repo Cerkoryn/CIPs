@@ -84,6 +84,12 @@ current leaf. Id 2 is ML-DSA-44. This is the same agility pattern used in
 CIP-0206, where a versioned encoding names the scheme rather than dispatching on
 field width.
 
+These identifiers name leaves within Sum6KES. They do not assign transaction
+credential identifiers or authorize a scheme for any other role. If an
+operational certificate identifies the full KES construction as proposed in
+[the migration roadmap][PR-1371],
+the construction must also specify the tree parameters and leaf.
+
 ### Scope of this change
 
 This proposal changes the KES leaf only. The operational certificate cold key
@@ -266,6 +272,7 @@ is already efficient for a post quantum leaf, its internal nodes being hashes.
 
 [CPS-0030]: https://github.com/cardano-foundation/CIPs/tree/master/CPS-0030
 [PR-1320]: https://github.com/cardano-foundation/CIPs/pull/1320
+[PR-1371]: https://github.com/cardano-foundation/CIPs/pull/1371
 [cardano-base]: https://github.com/IntersectMBO/cardano-base/blob/master/cardano-crypto-class/src/Cardano/Crypto/KES/Sum.hs
 [cardano-ledger]: https://github.com/IntersectMBO/cardano-ledger/blob/master/libs/cardano-protocol/src/Cardano/Protocol/Crypto.hs
 [FIPS-204]: https://csrc.nist.gov/pubs/fips/204/final
